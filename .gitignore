@@ -4,3 +4,6 @@ __pycache__
 .ruff_cache
 .env
 .claude
+logs.txt
+binary_search.py
+stack.py

@@ -7,29 +7,56 @@ Two specialised subagents are defined:
 
 Each subagent invokes the superpowers skill for enhanced tool access.
 
+Stdout  → machine-readable JSON status lines only (start / done / error)
+logs.txt → full debug trace: all message content, tool calls, CLI stderr
+
 Usage:
     python agent.py
 """
 
+import json
+import logging
 import os
 from pathlib import Path
 
 import anyio
 from dotenv import load_dotenv
 
-# Load .env from the same directory as this file (handles "export KEY=VALUE" syntax)
+# ── Environment ────────────────────────────────────────────────────────────────
+
 load_dotenv(dotenv_path=Path(__file__).parent / ".env", override=True)
 
-# Claude Code CLI authenticates via ANTHROPIC_API_KEY; map from ANTHROPIC_AUTH_TOKEN if needed
 if not os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("ANTHROPIC_AUTH_TOKEN"):
     os.environ["ANTHROPIC_API_KEY"] = os.environ["ANTHROPIC_AUTH_TOKEN"]
+
+# ── Logging ────────────────────────────────────────────────────────────────────
+
+LOG_FILE = Path(__file__).parent / "logs.txt"
+
+_log = logging.getLogger("agent")
+_log.setLevel(logging.DEBUG)
+_fh = logging.FileHandler(LOG_FILE, mode="w", encoding="utf-8")
+_fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)-5s] %(message)s", datefmt="%H:%M:%S"))
+_log.addHandler(_fh)
+
+
+def _stderr_sink(line: str) -> None:
+    """Route CLI subprocess stderr to the log file."""
+    _log.debug("[CLI] %s", line.rstrip())
+
+
+# ── SDK imports ────────────────────────────────────────────────────────────────
 
 from claude_agent_sdk import (
     AgentDefinition,
     AssistantMessage,
     ClaudeAgentOptions,
     ResultMessage,
+    SystemMessage,
     TextBlock,
+    ThinkingBlock,
+    ToolResultBlock,
+    ToolUseBlock,
     query,
 )
 
@@ -71,7 +98,7 @@ CODE_REVIEWER = AgentDefinition(
     skills=["superpowers"],
 )
 
-# ── Shared options builders ────────────────────────────────────────────────────
+# ── Options builders ───────────────────────────────────────────────────────────
 
 
 def _writer_options() -> ClaudeAgentOptions:
@@ -79,6 +106,7 @@ def _writer_options() -> ClaudeAgentOptions:
         allowed_tools=["Read", "Write", "Edit", "Bash", "Glob", "Grep", "Agent"],
         agents={"code-writer": CODE_WRITER},
         permission_mode="acceptEdits",
+        stderr=_stderr_sink,
     )
 
 
@@ -87,6 +115,7 @@ def _reviewer_options() -> ClaudeAgentOptions:
         allowed_tools=["Read", "Glob", "Grep", "Agent"],
         agents={"code-reviewer": CODE_REVIEWER},
         permission_mode="default",
+        stderr=_stderr_sink,
     )
 
 
@@ -98,32 +127,81 @@ def _write_and_review_options() -> ClaudeAgentOptions:
             "code-reviewer": CODE_REVIEWER,
         },
         permission_mode="acceptEdits",
+        stderr=_stderr_sink,
     )
 
 
-# ── Helper ─────────────────────────────────────────────────────────────────────
+# ── Status helpers ─────────────────────────────────────────────────────────────
+
+
+def _emit(event: dict) -> None:
+    """Print a single JSON status line to stdout."""
+    print(json.dumps(event), flush=True)
+
+
+# ── Core runner ────────────────────────────────────────────────────────────────
 
 
 async def _run(label: str, options: ClaudeAgentOptions, prompt: str) -> None:
-    """Execute a query, printing assistant text and a cost summary."""
-    print(f"\n{'=' * 60}")
-    print(f"  {label}")
-    print("=" * 60)
-    async for message in query(prompt=prompt, options=options):
-        if isinstance(message, AssistantMessage):
-            for block in message.content:
-                if isinstance(block, TextBlock) and block.text.strip():
-                    print(block.text)
-        elif isinstance(message, ResultMessage):
-            cost = f"${message.total_cost_usd:.4f}" if message.total_cost_usd else "n/a"
-            print(f"\n[turns={message.num_turns}, cost={cost}]")
+    """Run a query. All message content goes to logs.txt; only status JSON to stdout."""
+    _log.info("=" * 60)
+    _log.info("EXAMPLE : %s", label)
+    _log.info("PROMPT  : %s", prompt)
+    _log.info("=" * 60)
+
+    _emit({"event": "start", "example": label})
+
+    try:
+        async for message in query(prompt=prompt, options=options):
+
+            if isinstance(message, SystemMessage):
+                session_id = (message.data or {}).get("session_id", "")
+                _log.info("[SystemMessage] subtype=%s session_id=%s", message.subtype, session_id)
+
+            elif isinstance(message, AssistantMessage):
+                _log.info("[AssistantMessage] model=%s", message.model)
+                for block in message.content:
+                    if isinstance(block, TextBlock):
+                        _log.info("  [Text]\n%s", block.text)
+                    elif isinstance(block, ThinkingBlock):
+                        _log.debug("  [Thinking]\n%s", block.thinking)
+                    elif isinstance(block, ToolUseBlock):
+                        _log.info(
+                            "  [ToolUse] %s  input=%s",
+                            block.name,
+                            json.dumps(block.input, ensure_ascii=False),
+                        )
+                    elif isinstance(block, ToolResultBlock):
+                        _log.info(
+                            "  [ToolResult] tool_use_id=%s  is_error=%s  content=%s",
+                            block.tool_use_id,
+                            block.is_error,
+                            str(block.content)[:500],  # truncate long output
+                        )
+
+            elif isinstance(message, ResultMessage):
+                cost = message.total_cost_usd
+                status = {
+                    "event": "done",
+                    "example": label,
+                    "status": "error" if message.is_error else "success",
+                    "turns": message.num_turns,
+                    "cost_usd": round(cost, 4) if cost is not None else None,
+                    "stop_reason": message.stop_reason,
+                    "session_id": message.session_id,
+                }
+                _log.info("[ResultMessage] %s", json.dumps(status))
+                _emit(status)
+
+    except Exception as exc:
+        _log.exception("Exception while running '%s'", label)
+        _emit({"event": "error", "example": label, "error": str(exc)})
 
 
 # ── Examples ───────────────────────────────────────────────────────────────────
 
 
 async def write_code_example() -> None:
-    """Use the code-writer agent to implement a Stack data structure."""
     await _run(
         label="Code Writer — implementing a Stack data structure",
         options=_writer_options(),
@@ -136,7 +214,6 @@ async def write_code_example() -> None:
 
 
 async def review_code_example() -> None:
-    """Use the code-reviewer agent to audit this file."""
     await _run(
         label="Code Reviewer — auditing agent.py",
         options=_reviewer_options(),
@@ -148,7 +225,6 @@ async def review_code_example() -> None:
 
 
 async def write_then_review_example() -> None:
-    """Write a binary-search module, then immediately review it."""
     await _run(
         label="Write → Review pipeline: binary search",
         options=_write_and_review_options(),

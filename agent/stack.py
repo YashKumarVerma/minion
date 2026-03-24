@@ -1,20 +1,31 @@
-"""Generic Stack data structure implemented using Python's typing primitives."""
+"""
+stack.py -- A generic, type-safe Stack data structure.
 
-from typing import Generic, TypeVar
+This module provides a single class, ``Stack``, built on top of a Python list.
+It supports full generic typing via ``typing.Generic`` and ``typing.TypeVar``,
+allowing static type checkers (mypy, pyright) to enforce element-type
+consistency at the call site (e.g. ``Stack[int]``, ``Stack[str]``).
+"""
+
+from typing import Generic, List, TypeVar
 
 T = TypeVar("T")
 
 
 class Stack(Generic[T]):
-    """A generic last-in, first-out (LIFO) stack.
+    """A last-in, first-out (LIFO) generic stack.
 
-    Type parameter ``T`` allows the stack to be used with any single element
-    type while remaining fully type-safe under static analysis tools such as
-    mypy or pyright.
+    The stack stores items in a plain Python list whose right-hand end is
+    treated as the top of the stack.  All push and pop operations are O(1)
+    amortised.
 
-    Internally, items are stored in a plain :class:`list`.  The top of the
-    stack corresponds to the *end* of the list, so :py:meth:`push` and
-    :py:meth:`pop` both operate in O(1) amortised time.
+    Internally, items are stored via a :class:`list` attribute ``_data``.
+    The top of the stack corresponds to the last element of that list.
+
+    Type Parameters
+    ---------------
+    T
+        The type of items stored in the stack.
 
     Example::
 
@@ -27,18 +38,18 @@ class Stack(Generic[T]):
 
     def __init__(self) -> None:
         """Initialise an empty stack."""
-        self._items: list[T] = []
+        self._data: List[T] = []
 
     # ------------------------------------------------------------------
-    # Public interface
+    # Core operations
     # ------------------------------------------------------------------
 
     def push(self, item: T) -> None:
-        """Push *item* onto the top of the stack.
+        """Add *item* to the top of the stack.
 
         Args:
-            item: The value to add.  Must be compatible with the type ``T``
-                  that was declared when the stack was created.
+            item: The value to push onto the stack.  Must be compatible with
+                  the type ``T`` declared when the stack was instantiated.
 
         Returns:
             None
@@ -47,14 +58,15 @@ class Stack(Generic[T]):
 
             s: Stack[str] = Stack()
             s.push("hello")
+            assert len(s) == 1
         """
-        self._items.append(item)
+        self._data.append(item)
 
     def pop(self) -> T:
         """Remove and return the item at the top of the stack.
 
         Returns:
-            The most-recently pushed item that has not yet been removed.
+            The most recently pushed item that has not yet been popped.
 
         Raises:
             IndexError: If the stack is empty.
@@ -64,30 +76,31 @@ class Stack(Generic[T]):
             s: Stack[int] = Stack()
             s.push(42)
             value = s.pop()  # 42
+            assert s.is_empty()
         """
         if self.is_empty():
             raise IndexError("pop from an empty stack")
-        return self._items.pop()
+        return self._data.pop()
 
     def peek(self) -> T:
-        """Return the item at the top of the stack *without* removing it.
+        """Return the item at the top of the stack without removing it.
 
         Returns:
-            The most-recently pushed item that has not yet been removed.
+            The most recently pushed item that has not yet been popped.
 
         Raises:
             IndexError: If the stack is empty.
 
         Example::
 
-            s: Stack[int] = Stack()
-            s.push(7)
-            top = s.peek()  # 7
-            assert len(s) == 1  # item is still present
+            s: Stack[float] = Stack()
+            s.push(3.14)
+            top = s.peek()   # 3.14
+            assert len(s) == 1  # item was not removed
         """
         if self.is_empty():
             raise IndexError("peek at an empty stack")
-        return self._items[-1]
+        return self._data[-1]
 
     def is_empty(self) -> bool:
         """Return ``True`` if the stack contains no items.
@@ -97,19 +110,19 @@ class Stack(Generic[T]):
 
         Example::
 
-            s: Stack[float] = Stack()
+            s: Stack[int] = Stack()
             assert s.is_empty() is True
-            s.push(3.14)
+            s.push(1)
             assert s.is_empty() is False
         """
-        return len(self._items) == 0
+        return len(self._data) == 0
 
     # ------------------------------------------------------------------
     # Dunder helpers
     # ------------------------------------------------------------------
 
     def __len__(self) -> int:
-        """Return the number of items currently held in the stack.
+        """Return the number of items currently in the stack.
 
         Returns:
             A non-negative integer representing the stack size.
@@ -121,15 +134,23 @@ class Stack(Generic[T]):
             s.push("b")
             assert len(s) == 2
         """
-        return len(self._items)
+        return len(self._data)
 
     def __repr__(self) -> str:
         """Return an unambiguous string representation of the stack.
 
-        The items are shown in storage order (index 0 at the left, top of the
-        stack at the right).
+        Items are shown in storage order -- index 0 at the left, top of the
+        stack at the right -- so the caller can immediately identify which
+        end is the active end.
 
         Returns:
-            A string of the form ``Stack([item0, item1, ..., top])``.
+            A string of the form ``Stack([<bottom>, ..., <top>])``.
+
+        Example::
+
+            s: Stack[int] = Stack()
+            s.push(1)
+            s.push(2)
+            repr(s)  # "Stack([1, 2])"
         """
-        return f"Stack({self._items!r})"
+        return f"Stack({self._data!r})"
