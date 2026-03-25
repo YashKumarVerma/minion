@@ -29,6 +29,9 @@ load_dotenv(dotenv_path=Path(__file__).parent / ".env", override=True)
 if not os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("ANTHROPIC_AUTH_TOKEN"):
     os.environ["ANTHROPIC_API_KEY"] = os.environ["ANTHROPIC_AUTH_TOKEN"]
 
+# Timeout for each agent query. Override via AGENT_TIMEOUT_SECONDS env var.
+AGENT_TIMEOUT_SECONDS: float = float(os.environ.get("AGENT_TIMEOUT_SECONDS", "300"))
+
 # ── Logging ────────────────────────────────────────────────────────────────────
 
 LOG_FILE = Path(__file__).parent / "logs.txt"
@@ -142,57 +145,67 @@ def _emit(event: dict) -> None:
 # ── Core runner ────────────────────────────────────────────────────────────────
 
 
-async def _run(label: str, options: ClaudeAgentOptions, prompt: str) -> None:
+async def _run(
+    label: str,
+    options: ClaudeAgentOptions,
+    prompt: str,
+    timeout: float = AGENT_TIMEOUT_SECONDS,
+) -> None:
     """Run a query. All message content goes to logs.txt; only status JSON to stdout."""
     _log.info("=" * 60)
     _log.info("EXAMPLE : %s", label)
     _log.info("PROMPT  : %s", prompt)
+    _log.info("TIMEOUT : %.0fs", timeout)
     _log.info("=" * 60)
 
-    _emit({"event": "start", "example": label})
+    _emit({"event": "start", "example": label, "timeout_s": timeout})
 
     try:
-        async for message in query(prompt=prompt, options=options):
+        with anyio.fail_after(timeout):
+            async for message in query(prompt=prompt, options=options):
 
-            if isinstance(message, SystemMessage):
-                session_id = (message.data or {}).get("session_id", "")
-                _log.info("[SystemMessage] subtype=%s session_id=%s", message.subtype, session_id)
+                if isinstance(message, SystemMessage):
+                    session_id = (message.data or {}).get("session_id", "")
+                    _log.info("[SystemMessage] subtype=%s session_id=%s", message.subtype, session_id)
 
-            elif isinstance(message, AssistantMessage):
-                _log.info("[AssistantMessage] model=%s", message.model)
-                for block in message.content:
-                    if isinstance(block, TextBlock):
-                        _log.info("  [Text]\n%s", block.text)
-                    elif isinstance(block, ThinkingBlock):
-                        _log.debug("  [Thinking]\n%s", block.thinking)
-                    elif isinstance(block, ToolUseBlock):
-                        _log.info(
-                            "  [ToolUse] %s  input=%s",
-                            block.name,
-                            json.dumps(block.input, ensure_ascii=False),
-                        )
-                    elif isinstance(block, ToolResultBlock):
-                        _log.info(
-                            "  [ToolResult] tool_use_id=%s  is_error=%s  content=%s",
-                            block.tool_use_id,
-                            block.is_error,
-                            str(block.content)[:500],  # truncate long output
-                        )
+                elif isinstance(message, AssistantMessage):
+                    _log.info("[AssistantMessage] model=%s", message.model)
+                    for block in message.content:
+                        if isinstance(block, TextBlock):
+                            _log.info("  [Text]\n%s", block.text)
+                        elif isinstance(block, ThinkingBlock):
+                            _log.debug("  [Thinking]\n%s", block.thinking)
+                        elif isinstance(block, ToolUseBlock):
+                            _log.info(
+                                "  [ToolUse] %s  input=%s",
+                                block.name,
+                                json.dumps(block.input, ensure_ascii=False),
+                            )
+                        elif isinstance(block, ToolResultBlock):
+                            _log.info(
+                                "  [ToolResult] tool_use_id=%s  is_error=%s  content=%s",
+                                block.tool_use_id,
+                                block.is_error,
+                                str(block.content)[:500],  # truncate long output
+                            )
 
-            elif isinstance(message, ResultMessage):
-                cost = message.total_cost_usd
-                status = {
-                    "event": "done",
-                    "example": label,
-                    "status": "error" if message.is_error else "success",
-                    "turns": message.num_turns,
-                    "cost_usd": round(cost, 4) if cost is not None else None,
-                    "stop_reason": message.stop_reason,
-                    "session_id": message.session_id,
-                }
-                _log.info("[ResultMessage] %s", json.dumps(status))
-                _emit(status)
+                elif isinstance(message, ResultMessage):
+                    cost = message.total_cost_usd
+                    status = {
+                        "event": "done",
+                        "example": label,
+                        "status": "error" if message.is_error else "success",
+                        "turns": message.num_turns,
+                        "cost_usd": round(cost, 4) if cost is not None else None,
+                        "stop_reason": message.stop_reason,
+                        "session_id": message.session_id,
+                    }
+                    _log.info("[ResultMessage] %s", json.dumps(status))
+                    _emit(status)
 
+    except TimeoutError:
+        _log.error("Timed out after %.0fs: '%s'", timeout, label)
+        _emit({"event": "timeout", "example": label, "timeout_s": timeout})
     except Exception as exc:
         _log.exception("Exception while running '%s'", label)
         _emit({"event": "error", "example": label, "error": str(exc)})
