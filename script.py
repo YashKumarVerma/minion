@@ -1,9 +1,14 @@
+import os
 import shutil
 import tempfile
 import time
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 from review_flow.config import parse_args
+
+load_dotenv()
 from review_flow.git_ops import clone_and_checkout
 from review_flow.gitlab_client import create_gitlab_client
 from review_flow.models import CloneInfo, RequestChangesMode
@@ -46,9 +51,11 @@ def main() -> int:
         _print_dry_run_plan()
         return 0
 
+    token = os.environ.get("GITLAB_TOKEN", "")
+
     workdir: Path | None = None
     try:
-        gl = create_gitlab_client(parsed.host, args.token)
+        gl = create_gitlab_client(parsed.host, token)
         service = MergeRequestService.from_parsed_url(gl, parsed)
 
         dedupe_key = f"{parsed.project_path}#{parsed.mr_iid}:v1-dummy-review"
@@ -68,7 +75,7 @@ def main() -> int:
             clone_info.repo_url,
             clone_info.branch,
             workdir,
-            token=args.token,
+            token=token,
         )
 
         general_body = f"[BOT][dedupe={dedupe_key}] Dummy review summary"

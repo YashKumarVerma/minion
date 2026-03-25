@@ -6,7 +6,6 @@ def parse_args() -> argparse.Namespace:
         description="Clone GitLab MR source and post dummy review comments."
     )
     parser.add_argument("--mr-url", required=True, help="GitLab merge request URL")
-    parser.add_argument("--token", default="", help="GitLab API token")
     parser.add_argument(
         "--dry-run",
         action="store_true",
